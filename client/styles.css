@@ -131,6 +131,28 @@
 .check-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid #e2e8f0;font-size:14px}
 .check-row:last-child{border-bottom:none}
 
+/* Candidate interview camera and device selection */
+.conference-stage{grid-template-columns:1fr 1.2fr;gap:16px}
+.speaker-card video{transform:scaleX(-1)}
+.camera-live-badge{display:inline-flex;align-items:center;gap:7px;color:#fff;font-size:11px;font-weight:700;letter-spacing:.04em;background:rgba(15,23,42,.78);padding:6px 10px;border:1px solid rgba(148,163,184,.3);border-radius:999px}
+.video-overlay{position:absolute;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;pointer-events:none}
+.video-overlay>*{pointer-events:auto}
+.media-control{border:1px solid rgba(148,163,184,.3);border-radius:999px;padding:7px 10px;background:rgba(15,23,42,.84);color:#e2e8f0;font-size:10px;font-weight:600;backdrop-filter:blur(8px)}
+.media-control:hover{background:rgba(30,41,59,.96)}
+.media-control.enabled{border-color:rgba(52,211,153,.45);color:#a7f3d0}
+.speaker-card .speaker-controls{bottom:48px;right:12px;gap:6px}
+.camera-live-dot{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.18)}
+.speaker-card.candidate-voice-active{border-color:#34d399;box-shadow:0 0 22px rgba(52,211,153,.2)}
+.voice-state{display:inline-flex;align-items:center;gap:6px;color:#cbd5e1;font-size:10px;font-weight:500}
+.voice-state-dot{width:7px;height:7px;border-radius:50%;background:#64748b}
+.voice-state.active{color:#a7f3d0}
+.voice-state.active .voice-state-dot{background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.17)}
+.device-privacy-note{font-size:12px;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;padding:9px 11px;margin:12px 0}
+.device-field{display:block;margin-top:12px;font-size:12px;font-weight:700;color:#475569}
+.device-field select{display:block;width:100%;margin-top:6px;padding:10px 11px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#17233a}
+.device-field select:disabled{background:#f1f5f9;color:#64748b;cursor:not-allowed}
+.device-field select:focus{outline:2px solid #a5bad8;outline-offset:1px}
+
 /* --- B10 Yetki Matrisi Tablosu (PDF Sayfa 31/32 Panel 10) --- */
 .matrix-table th{background:#f8fafc;font-weight:700;text-align:center}
 .matrix-table th:first-child{text-align:left}
@@ -141,9 +163,11 @@
 
 @media(max-width:960px){
   .metric-grid-4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .conference-stage{grid-template-columns:1fr 1fr}
 }
 @media(max-width:560px){
   .metric-grid-4{grid-template-columns:1fr}
+  .conference-stage{grid-template-columns:1fr}
 }
 
 /* Application detail forms */
@@ -153,3 +177,7 @@
 .stacked-form .actions{margin-top:18px}
 
 
+
+.text-button{display:block;border:0;background:none;color:#172d52;padding:10px 0 0;font-weight:600;text-align:left}.text-button:hover{text-decoration:underline}.text-button:disabled{opacity:.55;cursor:wait}.success{background:#eef8f1;border:1px solid #bbddc5;padding:12px 14px;border-radius:7px;color:#245c36;margin:0 0 18px}.auth-reset-card{width:min(100%,480px)}.auth-reset-card label{display:block;font-size:13px;font-weight:600;margin:18px 0 7px}.auth-reset-card input{width:100%;border:1px solid #cbd3de;border-radius:7px;padding:11px 12px;margin-bottom:8px}.auth-reset-card input:focus{outline:2px solid #a5bad8;outline-offset:1px}.auth-reset-card .button{margin-top:14px}
+
+.interviewer-subtitle{position:absolute;left:12px;right:12px;bottom:50px;max-height:74px;overflow:hidden;padding:9px 12px;border:1px solid rgba(148,163,184,.24);border-radius:9px;background:rgba(15,23,42,.88);color:#f8fafc;font-size:12px;line-height:1.5;text-align:center;backdrop-filter:blur(8px)}.speech-auto-send{font-size:12px;color:#047857;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:7px;padding:7px 10px}

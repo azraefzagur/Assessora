@@ -5,6 +5,7 @@ import {newId} from './security.ts';
 import {invitationHash,invitationToken,idFromInvitationToken} from './invitation.ts';
 import {mailMode,processEmailJobs,publicInvitationBase} from './email.ts';
 import {HttpError,ValidationError,parseApplication,parseInvitation,parsePosition,uuidPattern} from './validation.ts';
+import {extractTextFromPdf,validateCvDocument} from './cv-analysis.ts';
 import type {Membership,RequirementInput} from './types.ts';
 
 const upload=multer({storage:multer.memoryStorage(),limits:{fileSize:5_000_000,files:1},fileFilter:(_req,file,done)=>{
@@ -127,16 +128,47 @@ export function registerStage2(app:Express,company:(roles?:Membership['role'][])
     const org=req.session.organization_id!;
     const application=(await pool.query('SELECT id FROM applications WHERE id=$1 AND organization_id=$2',[id,org])).rows[0];
     if(!application) throw new HttpError(404,'Başvuru bulunamadı.');
+    const extracted=await extractTextFromPdf(file.buffer);
+    const validation=await validateCvDocument(extracted.text,extracted.pageCount,extracted.parseError,file.originalname);
+    if(!validation.isValidCv) throw new ValidationError(validation.reason);
     const inserted=await pool.query(`INSERT INTO cv_documents (id,organization_id,application_id,original_filename,media_type,size_bytes,content,uploaded_by_user_id)
       VALUES ($1,$2,$3,$4,'application/pdf',$5,$6,$7) ON CONFLICT (application_id) DO NOTHING RETURNING id`,[newId(),org,id,file.originalname.slice(0,255),file.buffer.length,file.buffer,req.session.actor_id]);
     if(!inserted.rows[0]) throw new HttpError(409,'Bu başvuruya CV yüklenmiş. Yeni dosya eklemek için ayrı bir sürüm akışı gerekir.');
-    res.status(201).json({id:inserted.rows[0].id,status:'review_pending'});
+    res.status(201).json({
+      id:inserted.rows[0].id,
+      status:'review_pending',
+      validation:{
+        confidence:validation.confidence,
+        detectedSections:validation.detectedSections,
+        pageCount:validation.pageCount,
+        detectedType:validation.detectedType
+      }
+    });
   }));
   app.get('/api/company/applications/:id/cv',company(),route(async(req,res)=>{
     const id=req.params.id;if(typeof id!=='string'||!uuidPattern.test(id)) throw new HttpError(404,'CV bulunamadı.');
     const {rows}=await pool.query<{content:Buffer}>('SELECT cv.content FROM cv_documents cv JOIN applications a ON a.id=cv.application_id AND a.organization_id=cv.organization_id WHERE a.id=$1 AND a.organization_id=$2',[id,req.session.organization_id]);
     if(!rows[0]) throw new HttpError(404,'CV bulunamadı.');
     res.type('application/pdf').set('Content-Disposition','inline; filename="CV.pdf"').set('Cache-Control','no-store').send(rows[0].content);
+  }));
+  app.delete('/api/company/applications/:id/cv',company(['admin','recruiter']),route(async(req,res)=>{
+    const id=req.params.id;if(typeof id!=='string'||!uuidPattern.test(id)) throw new HttpError(404,'Başvuru bulunamadı.');
+    const org=req.session.organization_id!;
+    const deleted=await transaction(async client=>{
+      const appRow=(await client.query('SELECT id FROM applications WHERE id=$1 AND organization_id=$2',[id,org])).rows[0];
+      if(!appRow) throw new HttpError(404,'Başvuru bulunamadı.');
+      // cv_analyses.cv_document_id references cv_documents(id) WITHOUT ON DELETE CASCADE
+      await client.query('DELETE FROM cv_analyses WHERE application_id=$1 AND organization_id=$2',[id,org]);
+      const removed=(await client.query<{id:string;original_filename:string}>('DELETE FROM cv_documents WHERE application_id=$1 AND organization_id=$2 RETURNING id,original_filename',[id,org])).rows[0];
+      if(!removed) throw new HttpError(404,'Silinecek CV bulunamadı.');
+      await client.query(
+        `INSERT INTO audit_logs (id, organization_id, user_id, action, entity_type, entity_id, old_values, rationale)
+         VALUES ($1, $2, $3, 'cv_deleted', 'application', $4, $5, $6)`,
+        [newId(),org,req.session.actor_id,id,JSON.stringify({cv_document_id:removed.id,original_filename:removed.original_filename}),'Kullanıcı mevcut CV belgesini kaldırdı.']
+      );
+      return removed;
+    });
+    res.json({ok:true,deleted_id:deleted.id});
   }));
 
   app.post('/api/company/applications/:id/invitations',company(['admin','recruiter']),route(async(req,res)=>{

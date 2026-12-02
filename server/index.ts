@@ -3,12 +3,12 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import multer from 'multer';
 import { resolve } from 'node:path';
 import { pool, transaction } from './db.ts';
-import { newId, hashPassword, verifyPassword, createSession, findSession, setSessionCookie, csrfValid } from './security.ts';
+import { newId, hashPassword, hashToken, verifyPassword, createSession, findSession, setSessionCookie, csrfValid } from './security.ts';
 import { parsePosition, ValidationError, HttpError, uuidPattern } from './validation.ts';
 import { registerStage2 } from './stage2.ts';
 import { registerStage3 } from './stage3.ts';
 import { invitationHash } from './invitation.ts';
-import {codeForId,codeHash,generalCodeMessage,limitHash,mailMode,processEmailJobs,startEmailWorker} from './email.ts';
+import {codeForId,codeHash,generalCodeMessage,limitHash,mailMode,processEmailJobs,startEmailWorker,passwordResetTokenForId,publicInvitationBase} from './email.ts';
 import type { Membership } from './types.ts';
 
 const app=express();
@@ -93,6 +93,48 @@ app.post('/api/company/register',asyncRoute(async(req,res)=>{
   });
   await rotate(req,res,'company',userId,organizationId);
   res.status(201).json({ok:true});
+}));
+app.post('/api/company/password-reset/request',asyncRoute(async(req,res)=>{
+  if(mailMode==='disabled')return res.status(503).json({error:'\u015eifre s\u0131f\u0131rlama e-postas\u0131 yap\u0131land\u0131r\u0131lmad\u0131.'});
+  const email=String(req.body?.email||'').trim().toLowerCase();
+  if(!mailFormat.test(email)||email.length>254)return res.status(400).json({error:'Enter a valid email address.'});
+  const emailHash=limitHash('email',email),ipHash=limitHash('ip',req.ip||'unknown');
+  const result=await transaction(async client=>{
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[emailHash]);
+    await client.query("DELETE FROM password_reset_requests WHERE created_at<now()-interval '2 days'");
+    const limits=await client.query<{email_count:number;ip_count:number}>(`SELECT
+      (SELECT count(*)::int FROM password_reset_requests WHERE email_hash=$1 AND created_at>now()-interval '15 minutes') AS email_count,
+      (SELECT count(*)::int FROM password_reset_requests WHERE ip_hash=$2 AND created_at>now()-interval '1 hour') AS ip_count`,[emailHash,ipHash]);
+    if(limits.rows[0].email_count>=3||limits.rows[0].ip_count>=10)return {limited:true as const};
+    await client.query('INSERT INTO password_reset_requests(id,email_hash,ip_hash) VALUES ($1,$2,$3)',[newId(),emailHash,ipHash]);
+    const found=await client.query<{id:string}>('SELECT u.id FROM users u WHERE lower(u.email)=$1 AND u.development_only=false AND EXISTS(SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.active=true) LIMIT 1',[email]);
+    if(!found.rows[0])return {limited:false as const};
+    const id=newId(),token=passwordResetTokenForId(id);
+    await client.query('UPDATE password_reset_tokens SET consumed_at=now() WHERE user_id=$1 AND consumed_at IS NULL',[found.rows[0].id]);
+    await client.query(`INSERT INTO password_reset_tokens(id,user_id,token_hash,expires_at) VALUES ($1,$2,$3,now()+interval '30 minutes')`,[id,found.rows[0].id,hashToken(token)]);
+    await client.query("INSERT INTO email_jobs(id,kind,password_reset_id) VALUES ($1,'password_reset',$2)",[newId(),id]);
+    return {limited:false as const,id,token};
+  });
+  if(result.limited)return res.status(429).json({error:'Too many requests. Try again later.'});
+  void processEmailJobs().catch(()=>console.error('Email job failed.'));
+  const base=publicInvitationBase()||(mailMode==='test'?`${req.protocol}://${req.get('host')}`:null);
+  res.json({message:'Bu e-posta adresi i\u00e7in uygun bir \u015firket hesab\u0131 varsa s\u0131f\u0131rlama ba\u011flant\u0131s\u0131 g\u00f6nderilecektir.',...(mailMode==='test'&&result.id&&base?{developmentResetUrl:`${base}/sirket/sifre-sifirla/${result.id}/${result.token}`}:{})});
+}));
+app.post('/api/company/password-reset/complete',asyncRoute(async(req,res)=>{
+  const id=String(req.body?.id||''),token=String(req.body?.token||''),password=String(req.body?.password||'');
+  if(!uuidPattern.test(id)||!/^[a-f0-9]{64}$/.test(token))return res.status(400).json({error:'Ba\u011flant\u0131 ge\u00e7ersiz veya s\u00fcresi dolmu\u015f.'});
+  if(password.length<12||password.length>128)return res.status(400).json({error:'\u015eifre 12-128 karakter aras\u0131nda olmal\u0131.'});
+  const changed=await transaction(async client=>{
+    const found=await client.query<{user_id:string}>('SELECT user_id FROM password_reset_tokens WHERE id=$1 AND token_hash=$2 AND consumed_at IS NULL AND expires_at>now() FOR UPDATE',[id,hashToken(token)]);
+    if(!found.rows[0])return null;
+    const userId=found.rows[0].user_id;
+    await client.query('UPDATE users SET password_hash=$2 WHERE id=$1',[userId,hashPassword(password)]);
+    await client.query('UPDATE password_reset_tokens SET consumed_at=now() WHERE user_id=$1 AND consumed_at IS NULL',[userId]);
+    await client.query('DELETE FROM sessions WHERE actor_id=$1',[userId]);
+    return userId;
+  });
+  if(!changed)return res.status(400).json({error:'Ba\u011flant\u0131 ge\u00e7ersiz veya s\u00fcresi dolmu\u015f.'});
+  res.json({ok:true});
 }));
 app.post('/api/logout',asyncRoute(async(req,res)=>{
   await pool.query('DELETE FROM sessions WHERE id_hash=$1',[req.session.id_hash]);

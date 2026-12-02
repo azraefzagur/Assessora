@@ -14,11 +14,15 @@ type CompanyApplicationDetail = { id: string; candidate_name: string; email: str
 type CandidateInvitation = { id: string; organization_name: string; position_title: string; application_id: string; estimated_minutes: number; expires_at: string; path: string };
 type Dashboard = { organization: string; role: string; positionCount: number; applicationCount: number; recent: Position[] };
 
-async function request<T>(path: string, csrf?: string, body?: unknown, method: 'POST' | 'PUT' = 'POST'): Promise<T> {
+async function request<T>(path: string, csrf?: string, body?: unknown, method: 'POST' | 'PUT' | 'DELETE' = 'POST'): Promise<T> {
+  const actualMethod = method === 'DELETE' ? 'DELETE' : body === undefined ? 'GET' : method;
   const response = await fetch(path, {
-    method: body === undefined ? 'GET' : method,
+    method: actualMethod,
     credentials: 'same-origin',
-    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf || '' }) },
+    headers: {
+      ...(actualMethod === 'GET' ? {} : { 'X-CSRF-Token': csrf || '' }),
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+    },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const data = await response.json().catch(() => ({ error: 'Sunucu yanıtı okunamadı.' }));
@@ -26,12 +30,13 @@ async function request<T>(path: string, csrf?: string, body?: unknown, method: '
   return data as T;
 }
 
-async function uploadPdf(path: string, csrf: string, file: File): Promise<void> {
+async function uploadPdf(path: string, csrf: string, file: File): Promise<any> {
   const data = new FormData();
   data.set('file', file);
   const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf }, body: data });
   const result = await response.json().catch(() => ({ error: 'Sunucu yanıtı okunamadı.' }));
   if (!response.ok) throw new Error(result.error || 'CV yüklenemedi.');
+  return result;
 }
 
 const date = (value: string) => new Date(value).toLocaleDateString('tr-TR');
@@ -64,6 +69,7 @@ function App() {
     <Routes>
       <Route path="/" element={<Navigate to={session.actor === 'company' ? '/sirket' : session.actor === 'candidate' ? '/aday' : '/sirket/giris'} replace />} />
       <Route path="/sirket/giris" element={<Login kind="company" csrf={session.csrf} refresh={refresh} mailMode={session.mailMode} />} />
+      <Route path="/sirket/sifre-sifirla/:id/:token" element={<CompanyPasswordReset csrf={session.csrf} />} />
       <Route path="/aday/giris" element={<Login kind="candidate" csrf={session.csrf} refresh={refresh} mailMode={session.mailMode} />} />
       <Route path="/aday/dogrula" element={<CandidateVerify csrf={session.csrf} refresh={refresh} />} />
       
@@ -103,7 +109,7 @@ function RequireCandidateReturn() {
 }
 
 function Login({ kind, csrf, refresh, mailMode }: { kind: 'company' | 'candidate'; csrf: string; refresh: () => Promise<void>; mailMode: Session['mailMode'] }) {
-  const navigate = useNavigate(), [email, setEmail] = useState(''), [password, setPassword] = useState(''), [organizationName, setOrganizationName] = useState(''), [companyRegister, setCompanyRegister] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const navigate = useNavigate(), [email, setEmail] = useState(''), [password, setPassword] = useState(''), [organizationName, setOrganizationName] = useState(''), [companyRegister, setCompanyRegister] = useState(false), [forgotPassword, setForgotPassword] = useState(false), [resetMessage, setResetMessage] = useState(''), [resetUrl, setResetUrl] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const submitLock = useRef(false);
   const company = kind === 'company';
   async function submit(event: React.FormEvent) {
@@ -113,9 +119,14 @@ function Login({ kind, csrf, refresh, mailMode }: { kind: 'company' | 'candidate
     setBusy(true); setError('');
     try {
       if (company) {
-        if (companyRegister) await request('/api/company/register', csrf, { organizationName, email, password });
-        else await request('/api/company/login', csrf, { email, password });
-        await refresh(); navigate('/sirket');
+        if (forgotPassword) {
+          const result = await request<{ message: string; developmentResetUrl?: string }>('/api/company/password-reset/request', csrf, { email });
+          setResetMessage(result.message); setResetUrl(result.developmentResetUrl || '');
+        } else {
+          if (companyRegister) await request('/api/company/register', csrf, { organizationName, email, password });
+          else await request('/api/company/login', csrf, { email, password });
+          await refresh(); navigate('/sirket');
+        }
       }
       else {
         const result = await request<{ developmentCode?: string }>('/api/candidate/code/request', csrf, { email });
@@ -136,9 +147,10 @@ function Login({ kind, csrf, refresh, mailMode }: { kind: 'company' | 'candidate
       <section className="auth-panel">
         <div className="auth-box">
           <div className="card">
-            <h2>{company ? companyRegister ? 'Şirket hesabı oluştur' : 'Şirket hesabı' : 'Aday girişi'}</h2>
-            <p className="muted">{company ? companyRegister ? 'Şirketiniz için yeni bir çalışma alanı ve yönetici hesabı oluşturun.' : 'Kurumsal e-postanız ve şifrenizle devam edin.' : mailMode === 'test' ? 'Gerçek e-posta teslimatı için SMTP ayarları gereklidir. Ayarlar tamamlandığında kod bu adrese gönderilir.' : mailMode === 'smtp' ? 'E-posta adresinize tek kullanımlık bir giriş kodu göndereceğiz.' : 'E-posta gönderimi henüz yapılandırılmadı.'}</p>
+            <h2>{company ? forgotPassword ? '\u015eifremi unuttum' : companyRegister ? '\u015eirket hesab\u0131 olu\u015ftur' : '\u015eirket hesab\u0131' : 'Aday giri\u015fi'}</h2>
+            <p className="muted">{company ? forgotPassword ? 'Hesab\u0131n\u0131za ba\u011fl\u0131 e-posta adresini girin. S\u0131f\u0131rlama ba\u011flant\u0131s\u0131 g\u00f6nderelim.' : companyRegister ? '\u015eirketiniz i\u00e7in yeni bir \u00e7al\u0131\u015fma alan\u0131 ve y\u00f6netici hesab\u0131 olu\u015fturun.' : 'Kurumsal e-postan\u0131z ve \u015fifrenizle devam edin.' : mailMode === 'test' ? 'Ger\u00e7ek e-posta teslimat\u0131 i\u00e7in SMTP ayarlar\u0131 gereklidir.' : mailMode === 'smtp' ? 'E-posta adresinize tek kullan\u0131ml\u0131k kod g\u00f6nderece\u011fiz.' : 'E-posta g\u00f6nderimi yap\u0131land\u0131r\u0131lmad\u0131.'}</p>
             {error && <div className="error" role="alert">{error}</div>}
+            {resetMessage && <div className="success" role="status">{resetMessage}{resetUrl && <p><a href={resetUrl}>{'Geli\u015ftirme s\u0131f\u0131rlama ba\u011flant\u0131s\u0131n\u0131 a\u00e7'}</a></p>}</div>}
             <form onSubmit={submit}>
               {company && companyRegister && <>
                 <label htmlFor="organizationName">Şirket adı</label>
@@ -146,15 +158,15 @@ function Login({ kind, csrf, refresh, mailMode }: { kind: 'company' | 'candidate
               </>}
               <label htmlFor="email">E-posta adresi</label>
               <input id="email" type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" maxLength={254} placeholder={company ? 'yonetici@ornek.local' : 'ornek@eposta.com'} required />
-              {company && <>
-                <label htmlFor="password">Şifre</label>
+              {company && !forgotPassword && <><label htmlFor="password">Şifre</label>
                 <input id="password" type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete={companyRegister ? 'new-password' : 'current-password'} minLength={companyRegister ? 12 : undefined} maxLength={128} required />
                 {companyRegister && <small className="muted">En az 12 karakter kullanın. E-posta adresi doğrulanmadan hesap açılır.</small>}
               </>}
-              <button className="button" disabled={busy || (!company && mailMode !== 'smtp')}>{company ? busy ? 'İşleniyor…' : companyRegister ? 'Şirket hesabı oluştur' : 'Giriş yap' : 'Doğrulama kodu gönder'}</button>
+              <button className="button" disabled={busy || (!company && mailMode !== 'smtp') || (company && forgotPassword && mailMode === 'disabled')}>{company ? busy ? '\u0130\u015fleniyor...' : forgotPassword ? 'S\u0131f\u0131rlama ba\u011flant\u0131s\u0131 g\u00f6nder' : companyRegister ? '\u015eirket hesab\u0131 olu\u015ftur' : 'Giri\u015f yap' : 'Do\u011frulama kodu g\u00f6nder'}</button>
             </form>
 
-            {company && <button className="button secondary" type="button" style={{ marginTop: '12px' }} disabled={busy} onClick={() => { setCompanyRegister(value => !value); setError(''); }}>{companyRegister ? 'Zaten hesabınız var mı? Giriş yapın' : 'Yeni şirket hesabı oluştur'}</button>}
+            {company && !forgotPassword && !companyRegister && <button className="text-button" type="button" disabled={busy} onClick={() => { setForgotPassword(true); setError(''); setResetMessage(''); }}>{'\u015eifremi unuttum'}</button>}
+            {company && <button className="button secondary" type="button" style={{ marginTop: '12px' }} disabled={busy} onClick={() => { if (forgotPassword) setForgotPassword(false); else setCompanyRegister(value => !value); setError(''); setResetMessage(''); }}>{forgotPassword ? '\u2190 Giri\u015f sayfas\u0131na d\u00f6n' : companyRegister ? 'Zaten hesab\u0131n\u0131z var m\u0131? Giri\u015f yap\u0131n' : 'Yeni \u015firket hesab\u0131 olu\u015ftur'}</button>}
 
           </div>
           <p><Link to={company ? '/aday/giris' : '/sirket/giris'}>{company ? 'Aday girişi →' : '← Şirket girişi'}</Link></p>
@@ -162,6 +174,20 @@ function Login({ kind, csrf, refresh, mailMode }: { kind: 'company' | 'candidate
       </section>
     </div>
   );
+}
+
+function CompanyPasswordReset({ csrf }: { csrf: string }) {
+  const { id = '', token = '' } = useParams();
+  const [password, setPassword] = useState(''), [confirm, setConfirm] = useState(''), [error, setError] = useState(''), [done, setDone] = useState(false), [busy, setBusy] = useState(false);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault(); setError('');
+    if (password !== confirm) { setError('Passwords do not match.'); return; }
+    setBusy(true);
+    try { await request('/api/company/password-reset/complete', csrf, { id, token, password }); setDone(true); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <div className="center"><div className="card auth-reset-card"><h1>{'\u015eirket \u015fifresini de\u011fi\u015ftir'}</h1>{done ? <><p>{'\u015eifreniz g\u00fcncellendi. Yeni \u015fifrenizle giri\u015f yapabilirsiniz.'}</p><Link className="button" to="/sirket/giris">{'Giri\u015f yap'}</Link></> : <><p className="muted">{'Yeni \u015fifreniz en az 12 karakter olmal\u0131. Ba\u011flant\u0131 30 dakika ge\u00e7erlidir.'}</p>{error && <div className="error" role="alert">{error}</div>}<form onSubmit={submit}><label htmlFor="new-password">{'Yeni \u015fifre'}</label><input id="new-password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={password} onChange={e => setPassword(e.target.value)} /><label htmlFor="confirm-password">{'Yeni \u015fifreyi tekrar girin'}</label><input id="confirm-password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={confirm} onChange={e => setConfirm(e.target.value)} /><button className="button" disabled={busy}>{busy ? 'Kaydediliyor...' : '\u015eifreyi de\u011fi\u015ftir'}</button></form><p><Link to="/sirket/giris">{'Giri\u015f sayfas\u0131na d\u00f6n'}</Link></p></>}</div></div>;
 }
 
 function CandidateVerify({ csrf }: { csrf: string; refresh: () => Promise<void> }) {
@@ -841,7 +867,8 @@ function NewApplication({ csrf }: { csrf: string }) {
 }
 
 function CompanyApplicationDetail({ csrf }: { csrf: string }) {
-  const { id } = useParams(), [data, setData] = useState<CompanyApplicationDetail | null>(null), [error, setError] = useState(''), [message, setMessage] = useState(''), [file, setFile] = useState<File | null>(null), [duration, setDuration] = useState(30), [deadline, setDeadline] = useState(() => { const d = new Date(Date.now() + 7 * 86400000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }), [busy, setBusy] = useState(false);
+  const { id } = useParams(), [data, setData] = useState<CompanyApplicationDetail | null>(null), [error, setError] = useState(''), [cvUploadError, setCvUploadError] = useState(''), [message, setMessage] = useState(''), [file, setFile] = useState<File | null>(null), [duration, setDuration] = useState(30), [deadline, setDeadline] = useState(() => { const d = new Date(Date.now() + 7 * 86400000); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }), [busy, setBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [cvAnalysis, setCvAnalysis] = useState<any>(null);
   const [analyzing, setAnalyzing] = useState(false);
 
@@ -854,14 +881,43 @@ function CompanyApplicationDetail({ csrf }: { csrf: string }) {
   }, [id, data?.cv_id]);
 
   async function upload(event: React.FormEvent) {
-    event.preventDefault(); if (!file) return; setBusy(true); setError('');
-    try { await uploadPdf(`/api/company/applications/${id}/cv`, csrf, file); await reload(); setMessage('CV başarıyla yüklendi.'); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    event.preventDefault(); if (!file) return; setBusy(true); setError(''); setCvUploadError(''); setMessage('');
+    try {
+      const res = await uploadPdf(`/api/company/applications/${id}/cv`, csrf, file);
+      await reload();
+      const val = res?.validation;
+      if (val) {
+        setMessage(`✓ CV doğrulandı ve yüklendi (${val.pageCount} sayfa · Bölümler: ${(val.detectedSections || []).join(', ')}).`);
+      } else {
+        setMessage('CV başarıyla yüklendi.');
+      }
+    }
+    catch (e) {
+      const msg = (e as Error).message;
+      setCvUploadError(msg);
+      setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    } finally { setBusy(false); }
   }
   async function invite(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try { const result = await request<{ id: string }>(`/api/company/applications/${id}/invitations`, csrf, { estimatedMinutes: duration, expiresAt: new Date(deadline).toISOString() }); window.location.assign(`/sirket/davetler/${result.id}`); }
     catch (e) { setError((e as Error).message); setBusy(false); }
+  }
+  async function handleDeleteCv() {
+    if (!window.confirm('Yüklenen CV belgesini ve ilişkili CV analizini kaldırmak istediğinize emin misiniz?')) return;
+    setBusy(true); setError(''); setCvUploadError(''); setMessage('');
+    try {
+      await request<{ ok: boolean }>(`/api/company/applications/${id}/cv`, csrf, undefined, 'DELETE');
+      setCvAnalysis(null);
+      setFile(null);
+      await reload();
+      setMessage('Mevcut belge kaldırıldı. Şimdi geçerli bir CV PDF yükleyebilirsiniz.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
   async function handleAnalyzeCv() {
     setAnalyzing(true); setError(''); setMessage('');
@@ -894,15 +950,31 @@ function CompanyApplicationDetail({ csrf }: { csrf: string }) {
           {data.cv_id ? <>
             <p><strong>{data.cv_name}</strong> · {Math.ceil((data.cv_size || 0) / 1024)} KB</p>
             <p className="muted">CV yüklendi. Görüşme motoru bu CV'deki tecrübeleri dinamik takip sorularında kullanır.</p>
-            <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '12px' }}>
               <a className="button secondary" href={`/api/company/applications/${id}/cv`} target="_blank" rel="noreferrer">PDF Belgesini Aç</a>
-              <button type="button" className="button" disabled={analyzing} onClick={handleAnalyzeCv} style={{ background: '#0284c7', borderColor: '#0284c7' }}>
+              <button type="button" className="button" disabled={busy || analyzing} onClick={handleAnalyzeCv} style={{ background: '#0284c7', borderColor: '#0284c7' }}>
                 {analyzing ? 'Analiz Yapılıyor…' : cvAnalysis ? 'Yeniden Analiz Et' : 'CV’yi Analiz Et'}
               </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={busy || analyzing}
+                  onClick={handleDeleteCv}
+                  style={{ color: '#b91c1c', borderColor: '#fca5a5' }}
+                >
+                  CV'yi Kaldır
+                </button>
+              )}
             </div>
           </> : <>
             <p className="muted">Henüz CV yüklenmedi.</p>
-            {canEdit && <form className="stacked-form" onSubmit={upload}><label htmlFor="cv-file">PDF dosyası (en fazla 5 MB)</label><input id="cv-file" type="file" accept=".pdf,application/pdf" onChange={e => setFile(e.target.files?.[0] || null)} required /><div className="actions"><button className="button" disabled={busy}>CV yükle</button></div></form>}
+            {cvUploadError && (
+              <div className="error" role="alert" style={{ marginBottom: '12px', textAlign: 'left' }}>
+                <strong>⚠️ CV Doğrulaması Başarısız:</strong> {cvUploadError}
+              </div>
+            )}
+            {canEdit && <form className="stacked-form" onSubmit={upload}><label htmlFor="cv-file">PDF dosyası (en fazla 5 MB)</label><input ref={fileInputRef} id="cv-file" type="file" accept=".pdf,application/pdf" onChange={e => { setCvUploadError(''); setFile(e.target.files?.[0] || null); }} required /><small className="muted" style={{ fontSize: '12px' }}>Yüklenen PDF içeriği çok katmanlı olarak taranır; yalnızca geçerli özgeçmiş (CV) belgeleri kabul edilir (transkript, öğrenci belgesi, diploma, e-Devlet belgesi, sertifika, ön yazı, fatura, sözleşme, rapor veya boş/tarama PDF kabul edilmez).</small><div className="actions"><button className="button" disabled={busy}>{busy ? 'CV Doğrulanıyor ve Yükleniyor…' : 'CV yükle'}</button></div></form>}
           </>}
         </div>
         <div className="card">
@@ -1644,6 +1716,8 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
   const [step, setStep] = useState<'briefing' | 'device_check' | 'interview' | 'task' | 'completed' | 'recovery'>('briefing');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [integrityViolation, setIntegrityViolation] = useState(false);
+  const integrityViolationRef = useRef(false);
 
   // C05 Bilgilendirme Onayı
   const [consent, setConsent] = useState(false);
@@ -1653,6 +1727,10 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [micActive, setMicActive] = useState(false);
+  const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedVideoInput, setSelectedVideoInput] = useState('');
+  const [selectedAudioInput, setSelectedAudioInput] = useState('');
   const [micLevel, setMicLevel] = useState(0);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -1663,8 +1741,16 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
   const [turns, setTurns] = useState<any[]>([]);
   const [candidateInput, setCandidateInput] = useState('');
   const [isSpeakingAi, setIsSpeakingAi] = useState(false);
+  const [spokenProgress, setSpokenProgress] = useState('');
+  const [voiceDetected, setVoiceDetected] = useState(false);
+  const isSpeakingAiRef = useRef(false);
+  const lastVadInterruptRef = useRef(0);
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<any>(null);
+  const recognitionWantedRef = useRef(false);
+  const speechFinalRef = useRef('');
+  const voiceSubmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceTurnLockRef = useRef(false);
 
   // C08 Uygulamalı Görev
   const [codeContent, setCodeContent] = useState('');
@@ -1684,6 +1770,44 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
     return () => clearInterval(timer);
   }, [step]);
 
+  // A browser cannot prevent switching apps, but it can detect when the interview
+  // tab is hidden or the window loses focus. End the active session on first loss.
+  useEffect(() => {
+    if (!['interview', 'task'].includes(step) || integrityViolation) return;
+    const endForFocusLoss = () => {
+      if (integrityViolationRef.current || document.visibilityState === 'visible') return;
+      integrityViolationRef.current = true;
+      setIntegrityViolation(true);
+      recognitionWantedRef.current = false;
+      recognitionRef.current?.stop();
+      window.speechSynthesis?.cancel();
+      if (voiceSubmitTimerRef.current) clearTimeout(voiceSubmitTimerRef.current);
+      if (sessionData?.session?.id) {
+        void request('/api/candidate/interview/interrupt', csrf, { sessionId: sessionData.session.id }).catch(() => {});
+      }
+    };
+    const onBlur = () => {
+      // Allow transient focus changes while a tab remains visible (e.g. browser UI).
+      window.setTimeout(() => {
+        if (!integrityViolationRef.current && document.visibilityState === 'visible' && !document.hasFocus()) {
+          integrityViolationRef.current = true;
+          setIntegrityViolation(true);
+          recognitionWantedRef.current = false;
+          recognitionRef.current?.stop();
+          window.speechSynthesis?.cancel();
+          if (voiceSubmitTimerRef.current) clearTimeout(voiceSubmitTimerRef.current);
+          if (sessionData?.session?.id) void request('/api/candidate/interview/interrupt', csrf, { sessionId: sessionData.session.id }).catch(() => {});
+        }
+      }, 250);
+    };
+    document.addEventListener('visibilitychange', endForFocusLoss);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', endForFocusLoss);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [step, integrityViolation, sessionData, csrf]);
+
   // Sesli Soru Okuma (Text-to-Speech)
   const speakAi = (text: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -1697,9 +1821,14 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
       const voices = window.speechSynthesis.getVoices();
       const trVoice = voices.find(v => v.lang.startsWith('tr') || v.lang.includes('TR'));
       if (trVoice) utter.voice = trVoice;
-      utter.onstart = () => setIsSpeakingAi(true);
-      utter.onend = () => setIsSpeakingAi(false);
-      utter.onerror = () => setIsSpeakingAi(false);
+      setSpokenProgress('');
+      utter.onstart = () => { isSpeakingAiRef.current = true; setIsSpeakingAi(true); };
+      utter.onboundary = (event: SpeechSynthesisEvent) => {
+        const heard = clean.slice(0, event.charIndex + (event.charLength || 0)).trim();
+        if (heard) setSpokenProgress(heard);
+      };
+      utter.onend = () => { isSpeakingAiRef.current = false; setIsSpeakingAi(false); setSpokenProgress(clean); };
+      utter.onerror = () => { isSpeakingAiRef.current = false; setIsSpeakingAi(false); };
       window.speechSynthesis.speak(utter);
     } catch {
       setIsSpeakingAi(false);
@@ -1708,16 +1837,15 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
 
   // Ses Tanıma (Speech-to-Text - Web Speech API) + INT-06 Aday Konuşurken AI Sesini Kesme (Barge-in)
   const toggleListening = () => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
-      window.speechSynthesis.cancel();
-      setIsSpeakingAi(false);
-    }
     const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRec) {
       alert('Tarayıcınızda ses tanıma desteklenmiyor veya engelli. Lütfen Chrome/Edge kullanın veya klavyeden yazın.');
       return;
     }
-    if (isListening) {
+    if (recognitionWantedRef.current || isListening) {
+      recognitionWantedRef.current = false;
+      if (voiceSubmitTimerRef.current) clearTimeout(voiceSubmitTimerRef.current);
+      voiceSubmitTimerRef.current = null;
       recognitionRef.current?.stop();
       setIsListening(false);
     } else {
@@ -1726,19 +1854,55 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
         rec.lang = 'tr-TR';
         rec.continuous = true;
         rec.interimResults = true;
+        speechFinalRef.current = candidateInput.trim();
+        recognitionWantedRef.current = true;
         rec.onresult = (event: any) => {
-          let str = '';
-          for (let i = 0; i < event.results.length; ++i) {
-            str += event.results[i][0].transcript;
+          if (voiceTurnLockRef.current) return;
+          let finalText = '';
+          let interimText = '';
+          for (let i = event.resultIndex; i < event.results.length; ++i) {
+            const transcript = String(event.results[i][0]?.transcript || '').trim();
+            if (event.results[i].isFinal) finalText += `${transcript} `;
+            else interimText += `${transcript} `;
           }
-          if (str) setCandidateInput(str);
+          if (interimText.trim() && voiceSubmitTimerRef.current) {
+            clearTimeout(voiceSubmitTimerRef.current);
+            voiceSubmitTimerRef.current = null;
+          }
+          if (finalText.trim()) {
+            speechFinalRef.current = `${speechFinalRef.current} ${finalText}`.trim();
+            if (voiceSubmitTimerRef.current) clearTimeout(voiceSubmitTimerRef.current);
+            const answerAtPause = speechFinalRef.current;
+            voiceSubmitTimerRef.current = setTimeout(() => {
+              if (recognitionWantedRef.current && !voiceTurnLockRef.current && !isSpeakingAiRef.current && answerAtPause.length >= 2) {
+                void sendCandidateTurn(answerAtPause);
+              }
+            }, 1500);
+          }
+          const visibleTranscript = `${speechFinalRef.current} ${interimText}`.trim();
+          if (visibleTranscript) setCandidateInput(visibleTranscript);
         };
-        rec.onerror = () => setIsListening(false);
-        rec.onend = () => setIsListening(false);
+        rec.onerror = (event: any) => {
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            recognitionWantedRef.current = false;
+            setIsListening(false);
+            setError('Ses tanıma izni verilmedi. Tarayıcı izinlerini kontrol edin veya yanıtınızı yazın.');
+          }
+        };
+        rec.onend = () => {
+          if (!recognitionWantedRef.current) { setIsListening(false); return; }
+          const micTrack = cameraStreamRef.current?.getAudioTracks()[0];
+          if (!micTrack?.enabled) { recognitionWantedRef.current = false; setIsListening(false); return; }
+          window.setTimeout(() => {
+            if (!recognitionWantedRef.current) return;
+            try { rec.start(); } catch {}
+          }, 250);
+        };
         rec.start();
         recognitionRef.current = rec;
         setIsListening(true);
       } catch {
+        recognitionWantedRef.current = false;
         setIsListening(false);
       }
     }
@@ -1756,6 +1920,11 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
       analyserRef.current = analyser;
 
       const buffer = new Uint8Array(analyser.fftSize);
+      const frequencies = new Uint8Array(analyser.frequencyBinCount);
+      const binHz = ctx.sampleRate / analyser.fftSize;
+      const speechMinBin = Math.max(1, Math.floor(300 / binHz));
+      const speechMaxBin = Math.min(frequencies.length - 1, Math.ceil(3400 / binHz));
+      let speechFrames = 0;
       let lastUpdate = 0;
       const updateMeter = () => {
         analyser.getByteTimeDomainData(buffer);
@@ -1765,8 +1934,27 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
           sum += sample * sample;
         }
         const rms = Math.sqrt(sum / buffer.length);
-        const decibels = 20 * Math.log10(Math.max(rms, 0.00001));
+        analyser.getByteFrequencyData(frequencies);
+        let totalEnergy = 0;
+        let speechEnergy = 0;
+        for (let i = 1; i < frequencies.length; i++) {
+          totalEnergy += frequencies[i];
+          if (i >= speechMinBin && i <= speechMaxBin) speechEnergy += frequencies[i];
+        }
+        const speechLike = rms > 0.018 && totalEnergy > 0 && speechEnergy / totalEnergy >= 0.38;
+        speechFrames = speechLike ? Math.min(12, speechFrames + 1) : Math.max(0, speechFrames - 2);
+        const confirmedSpeech = speechFrames >= 6;
+        setVoiceDetected(current => current === confirmedSpeech ? current : confirmedSpeech);
+
+        // Konuşma sırasında mülakatçının TTS sesini otomatik kes (barge-in).
         const now = performance.now();
+        if (confirmedSpeech && isSpeakingAiRef.current && 'speechSynthesis' in window && now - lastVadInterruptRef.current > 1200) {
+          lastVadInterruptRef.current = now;
+          window.speechSynthesis.cancel();
+          isSpeakingAiRef.current = false;
+          setIsSpeakingAi(false);
+        }
+        const decibels = 20 * Math.log10(Math.max(rms, 0.00001));
         if (now - lastUpdate >= 80) {
           setMicLevel(Math.min(100, Math.max(0, Math.round((decibels + 55) * 2.2))));
           lastUpdate = now;
@@ -1777,8 +1965,20 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
     } catch {}
   };
 
+  const refreshMediaDevices = async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cameras = devices.filter(device => device.kind === 'videoinput');
+    const microphones = devices.filter(device => device.kind === 'audioinput');
+    setVideoInputs(cameras);
+    setAudioInputs(microphones);
+    setSelectedVideoInput(current => current && cameras.some(device => device.deviceId === current) ? current : cameras[0]?.deviceId || '');
+    setSelectedAudioInput(current => current && microphones.some(device => device.deviceId === current) ? current : microphones[0]?.deviceId || '');
+  };
+
   useEffect(() => {
     if (!token) return;
+    void refreshMediaDevices().catch(() => {});
     request<any>(`/api/candidate/interview/context/${encodeURIComponent(token)}`)
       .then(ctx => {
         if (!ctx.is_authenticated) {
@@ -1808,6 +2008,8 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
       cameraStreamRef.current = null;
       if (audioContextRef.current) audioContextRef.current.close().catch(() => {});
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+      recognitionWantedRef.current = false;
+      if (voiceSubmitTimerRef.current) clearTimeout(voiceSubmitTimerRef.current);
       if (recognitionRef.current) recognitionRef.current.stop();
     };
   }, [token]);
@@ -1841,21 +2043,8 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
     };
   }, [sessionData?.session?.id, csrf]);
 
-  const simulateDisconnect = async () => {
-    if (!sessionData?.session?.id) return;
-    setBusy(true);
-    try {
-      await request('/api/candidate/interview/interrupt', csrf, { sessionId: sessionData.session.id });
-      setStep('recovery');
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const resumeFromRecovery = async () => {
-    if (!cameraActive) await toggleCamera();
+    if (!cameraActive) await toggleVideoTrack();
     await advanceStep('interview');
     setTimeout(() => {
       const currentQ = sessionData?.questions?.[currentQIndex]?.question_text;
@@ -1866,7 +2055,12 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
   // Kamera açma / kapatma
   const toggleCamera = async () => {
     try {
-      if (cameraActive) {
+      if (cameraStreamRef.current) {
+        recognitionWantedRef.current = false;
+        recognitionRef.current?.stop();
+        setIsListening(false);
+        if (voiceSubmitTimerRef.current) clearTimeout(voiceSubmitTimerRef.current);
+
         cameraStreamRef.current?.getTracks().forEach(t => t.stop());
         cameraStreamRef.current = null;
         if (videoRef.current) videoRef.current.srcObject = null;
@@ -1883,7 +2077,11 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
         const ctx = new AudioCtx();
         audioContextRef.current = ctx;
         if (ctx.state !== 'running') await ctx.resume();
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error('Bu tarayıcı kamera ve mikrofon erişimini desteklemiyor.');
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: selectedVideoInput ? { deviceId: { exact: selectedVideoInput }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: selectedAudioInput ? { deviceId: { exact: selectedAudioInput }, echoCancellation: true, noiseSuppression: true, autoGainControl: true } : { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        });
         cameraStreamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -1892,9 +2090,49 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
         setCameraActive(true);
         setMicActive(true);
         setupAudioMeter(stream, ctx);
+        await refreshMediaDevices();
+        const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        if (step === 'interview' && SpeechRec && !recognitionWantedRef.current) window.setTimeout(() => toggleListening(), 0);
       }
-    } catch {
-      setError('Kamera veya mikrofona erişilemedi. Tarayıcı izinlerini kontrol edin.');
+    } catch (e) {
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+      cameraStreamRef.current?.getTracks().forEach(track => track.stop());
+      cameraStreamRef.current = null;
+      if (videoRef.current) videoRef.current.srcObject = null;
+      setCameraActive(false);
+      setMicActive(false);
+      if (audioContextRef.current) await audioContextRef.current.close().catch(() => {});
+      audioContextRef.current = null;
+      const deviceError = e as Error;
+      setError(deviceError.name === 'NotAllowedError'
+        ? 'Kamera veya mikrofon izni verilmedi. Tarayıcı adres çubuğundaki izin ayarlarını kontrol edin.'
+        : deviceError.name === 'NotFoundError'
+          ? 'Seçilen kamera veya mikrofon bulunamadı. Başka bir cihaz seçip yeniden deneyin.'
+          : deviceError.message || 'Kamera veya mikrofona erişilemedi. Cihaz bağlantısını ve tarayıcı izinlerini kontrol edin.');
+    }
+  };
+
+  const toggleVideoTrack = async () => {
+    const track = cameraStreamRef.current?.getVideoTracks()[0];
+    if (!track) return toggleCamera();
+    track.enabled = !track.enabled;
+    setCameraActive(track.enabled);
+  };
+
+  const toggleMicrophoneTrack = async () => {
+    const track = cameraStreamRef.current?.getAudioTracks()[0];
+    if (!track) return toggleCamera();
+    track.enabled = !track.enabled;
+    setMicActive(track.enabled);
+    if (!track.enabled && recognitionWantedRef.current) {
+      recognitionWantedRef.current = false;
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      if (voiceSubmitTimerRef.current) clearTimeout(voiceSubmitTimerRef.current);
+    } else if (track.enabled && step === 'interview' && !recognitionWantedRef.current) {
+      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SpeechRec) window.setTimeout(() => toggleListening(), 0);
     }
   };
 
@@ -1904,6 +2142,10 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
       await request('/api/candidate/interview/step', csrf, { sessionId: sessionData.session.id, step: nextStep });
       setStep(nextStep);
       if (nextStep === 'interview') {
+        const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        if (SpeechRec && cameraStreamRef.current?.getAudioTracks()[0]?.enabled) {
+          window.setTimeout(() => { if (!recognitionWantedRef.current) toggleListening(); }, 150);
+        }
         // İlk soruyu sesli oku
         setTimeout(() => {
           const firstQ = sessionData?.questions?.[0]?.question_text || 'Merhaba, hoş geldiniz.';
@@ -1917,23 +2159,30 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
     }
   };
 
-  const sendCandidateTurn = async () => {
-    if (!candidateInput.trim()) return;
-    if (isListening) toggleListening();
+  const sendCandidateTurn = async (voiceText?: string) => {
+    const answer = (voiceText ?? candidateInput).trim();
+    if (!answer || voiceTurnLockRef.current) return;
+    voiceTurnLockRef.current = true;
+    if (voiceSubmitTimerRef.current) clearTimeout(voiceSubmitTimerRef.current);
+    voiceSubmitTimerRef.current = null;
     setBusy(true);
     setError('');
     setClarificationHelp('');
     try {
       const res = await request<any>('/api/candidate/interview/turn', csrf, {
         sessionId: sessionData.session.id,
-        candidateText: candidateInput,
+        candidateText: answer,
         currentQuestionIndex: currentQIndex
       });
       setTurns(prev => [...prev, res.candidateTurn, ...(res.nextAiTurn ? [res.nextAiTurn] : [])]);
       setCandidateInput('');
+      speechFinalRef.current = '';
       setCurrentQIndex(res.currentQuestionIndex);
       setRecoveryNotice(res.recoveryWarning || '');
       if (res.isCompleted) {
+        recognitionWantedRef.current = false;
+        recognitionRef.current?.stop();
+        setIsListening(false);
         speakAi('Mülakatımızın soru-cevap bölümü tamamlandı. Şimdi uygulamalı görev ekranına geçebilirsiniz.');
         setTimeout(() => advanceStep('task'), 3500);
       } else if (res.nextAiTurn?.transcript_text) {
@@ -1942,6 +2191,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      voiceTurnLockRef.current = false;
       setBusy(false);
     }
   };
@@ -1986,6 +2236,17 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
   if (error && !context) return <div className="center"><div className="card"><LoadError error={error} /><Link to="/aday">Aday paneline dön</Link></div></div>;
   if (!context || !sessionData) return <div className="center">Mülakat ortamı hazırlanıyor…</div>;
 
+  if (integrityViolation) return (
+    <main className="center" style={{ minHeight: '70vh', padding: '32px 20px' }}>
+      <section className="card" role="alert" style={{ width: 'min(100%, 620px)', borderTop: '4px solid #dc2626' }}>
+        <div aria-hidden="true" style={{ fontSize: 42 }}>⛔</div>
+        <h1>Mülakat oturumu sonlandırıldı</h1>
+        <p>Görüşme sırasında mülakat penceresinden ayrıldığınız için oturum, değerlendirme kuralları gereği kopya şüphesiyle iptal edilmiştir.</p>
+        <p className="muted">Oturumunuz sonlandırıldı ve bu ekrandan devam edemezsiniz. Bir teknik sorun yaşadığınızı düşünüyorsanız davet aldığınız kurumla iletişime geçin.</p>
+      </section>
+    </main>
+  );
+
   return (
     <div style={{ maxWidth: '1080px', margin: '0 auto', padding: '24px 20px' }}>
       {/* İlerleme Çubuğu */}
@@ -2012,7 +2273,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
               <li>Yapay zeka mülakatçı soruları Türkçe sesli olarak soracak ve sizi dinleyecektir.</li>
               <li>Soruları yanıtlamak için mikrofon butonuna basarak sesli konuşabilir veya metin olarak yazabilirsiniz.</li>
               <li>Görüşme boyunca sorular verdiğiniz yanıtlara göre derinleştirilir ("Adayı terletme" takip soruları).</li>
-              <li>Görüşme kaydı yetkili şirket insan ekibi incelemesi ve itiraz denetimi için güvenle saklanır.</li>
+              <li>Kamera yalnızca görüşme sırasında canlı önizleme için kullanılır; video kaydı alınmaz. Yanıtlarınızın metin dökümü oturumda saklanır.</li>
               <li>Yüz ifadesi, mimik veya sesten kesinlikle kişilik veya duygu analizi yapılmaz; yalnız teknik yetkinlikler değerlendirilir.</li>
             </ul>
           </div>
@@ -2050,9 +2311,22 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
               <h3>Cihaz Durumları</h3>
               <p>📷 Kamera: <strong>{cameraActive ? '✓ Aktif' : '❌ Kapalı'}</strong></p>
               <p>🎙️ Mikrofon: <strong>{micActive ? '✓ Aktif' : '❌ Kapalı'}</strong></p>
-              <p>🌐 Bağlantı: <strong>✓ HD Kalite (Gecikme &lt; 35ms)</strong></p>
+              <p>Bağlantı: <strong>{cameraActive ? 'Kamera ve mikrofon tarayıcıya bağlı' : 'Henüz bağlanmadı'}</strong></p>
               
               {/* Canlı Mikrofon Seviyesi Ölçeri */}
+              {cameraActive && <p className="device-privacy-note">Kamera önizlemesi bu cihazda gösterilir; bu ekranda kamera kaydı alınmaz.</p>}
+              {videoInputs.length > 0 && <label className="device-field">Kamera
+                <select value={selectedVideoInput} disabled={cameraActive} onChange={event => setSelectedVideoInput(event.target.value)}>
+                  {videoInputs.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `Kamera ${index + 1}`}</option>)}
+                </select>
+              </label>}
+              {audioInputs.length > 0 && <label className="device-field">Mikrofon
+                <select value={selectedAudioInput} disabled={cameraActive} onChange={event => setSelectedAudioInput(event.target.value)}>
+                  {audioInputs.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `Mikrofon ${index + 1}`}</option>)}
+                </select>
+              </label>}
+              {!cameraActive && (videoInputs.length > 0 || audioInputs.length > 0) && <small className="muted">Cihaz seçimini değiştirmek için önce kamera ve mikrofonu kapatın.</small>}
+
               {micActive && (
                 <div className="mic-meter-wrapper">
                   <span style={{ fontSize: '12px', fontWeight: '600' }}>Mikrofon Girişi:</span>
@@ -2105,6 +2379,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
                   </p>
                 </div>
               </div>
+              {spokenProgress && <div className="interviewer-subtitle" aria-live="polite">{spokenProgress}</div>}
               <div className="speaker-label">
                 <span>🤖 AI Değerlendirici</span>
                 {isSpeakingAi && (
@@ -2120,39 +2395,34 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
             </div>
 
             {/* 2. Konuşmacı: Aday Kamerası */}
-            <div className={`speaker-card ${!isSpeakingAi && micLevel > 15 ? 'active-speaker' : ''}`}>
+            <div className={`speaker-card ${voiceDetected ? 'active-speaker candidate-voice-active' : ''}`}>
               <video ref={videoRef} autoPlay playsInline muted />
               {!cameraActive && (
                 <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px', background: 'rgba(15,23,42,0.88)', color: '#fff', zIndex: 1 }}>
                   <strong>Kamera bağlantısı kapalı</strong>
-                  <button type="button" className="button" onClick={toggleCamera} disabled={busy}>
-                    Kamerayı ve mikrofonu yeniden aç
+                  <button type="button" className="button" onClick={toggleVideoTrack} disabled={busy}>
+                    Kamerayı yeniden aç
                   </button>
                   <span style={{ fontSize: '12px', color: '#cbd5e1' }}>Chrome izin sorarsa “İzin ver” seçeneğine tıklayın.</span>
                 </div>
               )}
               <div className="video-overlay">
-                <span className="rec-badge"><span className="rec-dot" /> CANLI KAYIT</span>
-                <span style={{ color: '#86efac', fontSize: '11px', background: 'rgba(0,0,0,0.6)', padding: '3px 8px', borderRadius: '4px' }}>
-                  📶 Bağlantı: HD (&lt;25ms)
-                </span>
-                <button
-                  type="button"
-                  onClick={simulateDisconnect}
-                  title="Bağlantı kesintisini test et (C12 Kurtarma Senaryosu)"
-                  style={{ background: 'rgba(239,68,68,0.3)', color: '#fca5a5', border: '1px solid #ef4444', fontSize: '10px', padding: '2px 8px', borderRadius: '4px', cursor: 'pointer' }}
-                >
-                  ⚡ Kesinti Test Et (C12)
-                </button>
+                <span className="camera-live-badge"><span className="camera-live-dot" /> {cameraActive ? 'KAMERA AÇIK' : 'KAMERA KAPALI'}</span>
                 <span style={{ color: '#fff', fontSize: '11px', background: 'rgba(0,0,0,0.6)', padding: '3px 8px', borderRadius: '4px' }}>
                   Kapsam: {Math.min(currentQIndex + 1, sessionData.questions.length)} / {sessionData.questions.length} Yetkinlik
                 </span>
               </div>
+              <div className="speaker-controls">
+                <button type="button" className={`media-control ${cameraActive ? 'enabled' : ''}`} onClick={toggleVideoTrack} aria-pressed={cameraActive} title={cameraActive ? 'Kamerayı kapat' : 'Kamerayı aç'}>
+                  {cameraActive ? 'Kamera açık' : 'Kamera kapalı'}
+                </button>
+                <button type="button" className={`media-control ${micActive ? 'enabled' : ''}`} onClick={toggleMicrophoneTrack} aria-pressed={micActive} title={micActive ? 'Mikrofonu kapat' : 'Mikrofonu aç'}>
+                  {micActive ? 'Mikrofon açık' : 'Mikrofon kapalı'}
+                </button>
+              </div>
               <div className="speaker-label">
                 <span>👤 {context.candidate_name || 'Aday'}</span>
-                {micLevel > 5 && (
-                  <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
-                )}
+                <span className={`voice-state ${voiceDetected ? 'active' : ''}`}><span className="voice-state-dot" />{voiceDetected ? 'Ses algılandı' : cameraActive ? 'Hazır' : 'Kamera kapalı'}</span>
               </div>
             </div>
           </div>
@@ -2233,6 +2503,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
                     <>🎙️ Mikrofonla Sesli Yanıtla</>
                   )}
                 </button>
+                {isListening && <span className="speech-auto-send" role="status">{'Kon\u0075\u015fman\u0131z metne \u00e7evriliyor; 1,5 saniye duraklay\u0131nca yan\u0131t g\u00f6nderilir.'}</span>}
                 {candidateInput && (
                   <button
                     type="button"
@@ -2240,6 +2511,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
                     style={{ fontSize: '12px', padding: '6px 12px' }}
                     onClick={() => {
                       if (isListening) toggleListening();
+                      speechFinalRef.current = '';
                       setCandidateInput('');
                     }}
                     title="Yanlış ses tanıması durumunda transkripti sıfırlayıp tekrar konuşun (INT-06)"
@@ -2255,7 +2527,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
                 style={{ width: '100%', borderRadius: '8px', border: '1px solid #cbd5e1', padding: '12px', fontSize: '14px', resize: 'vertical' }}
                 placeholder="Mikrofonla konuştuğunuzda sözleriniz otomatik buraya dökülür veya doğrudan buraya yazabilirsiniz..."
                 value={candidateInput}
-                onChange={e => setCandidateInput(e.target.value)}
+                onChange={e => { speechFinalRef.current = e.target.value; setCandidateInput(e.target.value); }}
               />
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '10px' }}>
@@ -2263,7 +2535,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
                   className="button"
                   style={{ background: '#059669', borderColor: '#059669', padding: '10px 20px' }}
                   disabled={busy || !candidateInput.trim()}
-                  onClick={sendCandidateTurn}
+                  onClick={() => void sendCandidateTurn()}
                 >
                   {busy ? 'Cevap Değerlendiriliyor…' : '✓ Yanıtı Gönder & Sıradaki Soruya Geç'}
                 </button>
@@ -2356,7 +2628,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
               <div style={{ fontSize: '28px', marginBottom: '4px' }}>⚠️</div>
               <h2 style={{ margin: 0, color: '#92400e' }}>Bağlantı Kesintisi Sonrası Oturum Kurtarıldı (C12)</h2>
               <p style={{ margin: '6px 0 0', color: '#78350f', fontSize: '14px' }}>
-                Önceki oturumunuzdaki video ve transkript verileriniz sunucumuzda güvenle korundu. Kaybınız bulunmamaktadır.
+                Önceki oturumunuzdaki yanıt metinleri ve ilerlemeniz korundu. Kamera görüntüsü kaydedilmedi.
               </p>
             </div>
           </div>
@@ -2378,7 +2650,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
                       <div>
                         <strong>{idx + 1}. Soru: {q.question_text}</strong>
                         <div style={{ fontSize: '12px', color: isPast ? '#15803d' : isCurrent ? '#b45309' : '#64748b' }}>
-                          {isPast ? 'Tamamlandı · Transkript ve video parçası kaydedildi' : isCurrent ? 'Kaldığınız Soru · Buradan devam edeceksiniz' : 'Bekliyor · Sıradaki aşama'}
+                          {isPast ? 'Tamamlandı · Yanıt metni kaydedildi' : isCurrent ? 'Kaldığınız Soru · Buradan devam edeceksiniz' : 'Bekliyor · Sıradaki aşama'}
                         </div>
                       </div>
                     </div>
@@ -2400,7 +2672,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
               <button
                 type="button"
                 className="button secondary"
-                onClick={toggleCamera}
+                onClick={toggleVideoTrack}
                 style={{ fontSize: '13px' }}
               >
                 {cameraActive ? '✓ Kamera & Mikrofon Aktif' : '📷 Kamerayı & Mikrofonu Yeniden Başlat'}
@@ -2430,7 +2702,7 @@ function CandidateInterviewRoom({ csrf }: { csrf: string }) {
             </div>
             <h1>Sesli & Görüntülü Mülakatınız Tamamlandı (C09)</h1>
             <p className="muted" style={{ maxWidth: '580px', margin: '0 auto' }}>
-              Tüm mülakat oturumu başarıyla sonlandırılmıştır. Tüm konuşma transkriptleriniz, görüşme video kayıtlarınız ve uygulamalı görev çözümünüz eksiksiz teslim alınmıştır.
+              Mülakat oturumu tamamlandı. Konuşma transkriptiniz ve uygulamalı görev yanıtınız sisteme iletildi. Kamera görüntüsü bu oturumda kaydedilmedi.
             </p>
           </div>
 
